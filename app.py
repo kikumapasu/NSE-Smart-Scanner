@@ -1,4 +1,4 @@
-import streamlit as st
+ import streamlit as st
 import yfinance as yf
 import pandas as pd
 import numpy as np
@@ -6,7 +6,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from streamlit_autorefresh import st_autorefresh
 st.set_page_config(page_title='NSE Smart Scanner',layout='wide')
-st.title('NSE Smart Scanner')
+st.title('NSE Smart Scanner — INR edition')
 st.caption('Free Yahoo Finance data • May be delayed or unavailable • Research only, not a validated trading strategy')
 capital=st.sidebar.number_input('Capital (₹)',min_value=1000,value=60000,step=1000)
 risk=st.sidebar.number_input('Risk per trade (₹)',min_value=10,value=150)
@@ -25,8 +25,8 @@ def metals_panel():
     try:
         raw=metal_data()
         fx=raw['INR=X']['Close'].dropna()
-        if fx.empty or float(fx.iloc[-1])<=0: raise ValueError('FX unavailable')
-        rate=float(fx.iloc[-1]); st.caption(f'USD/INR: {rate:.2f} | FX bar date: {fx.index[-1]:%d %b %Y}')
+        if fx.empty or float(fx.iloc[-1])<=0 or (datetime.now(TZ).date()-fx.index[-1].date()).days>4: raise ValueError('FX unavailable')
+        rate=float(fx.iloc[-1]); st.caption(f'Currency conversion date: {fx.index[-1]:%d %b %Y}')
     except Exception:
         st.warning('Metal or currency data unavailable. Refresh later.'); return
     for name,ticker,grams,unit in [('Gold','GC=F',10,'10 g'),('Silver','SI=F',1000,'kg')]:
@@ -39,7 +39,7 @@ def metals_panel():
                 # Use prior daily bars for indicators to avoid treating today's provisional bar as final.
                 h=d.iloc[:-1]; x=h.Close; e9=float(x.ewm(span=9,adjust=False).mean().iloc[-1]); e21=float(x.ewm(span=21,adjust=False).mean().iloc[-1]); delta=x.diff(); gain=float(delta.clip(lower=0).ewm(alpha=1/14,adjust=False).mean().iloc[-1]); loss=float((-delta.clip(upper=0)).ewm(alpha=1/14,adjust=False).mean().iloc[-1]); rsi=100-100/(1+gain/loss) if loss>0 else (100 if gain>0 else 50)
                 tr=pd.concat([h.High-h.Low,(h.High-x.shift()).abs(),(h.Low-x.shift()).abs()],axis=1).max(axis=1); atr=float(tr.tail(14).mean()); support=float(h.Low.tail(20).min()); resistance=float(h.High.tail(20).max()); bias='Bullish' if latest>e9>e21 and rsi>=50 else 'Bearish' if latest<e9<e21 and rsi<=50 else 'Sideways / mixed'
-                a,b=st.columns(2); a.metric(f'Indicative ₹/{unit}',f'₹{latest*factor:,.0f}',f'{(latest/prev-1)*100:+.2f}% USD futures'); b.metric('USD / troy oz',f'${latest:,.2f}')
+                st.metric(f'Indicative price (₹ per {unit})', f'₹{latest*factor:,.0f}')
                 st.caption(f'Latest futures bar: {d.index[-1]:%d %b %Y} • May be provisional. Indicators exclude latest bar.')
                 st.write(f'**Trend:** {bias} | RSI: {rsi:.1f}')
                 st.write(f'**Next-session volatility scenario:** ₹{max(0,latest-atr)*factor:,.0f} – ₹{(latest+atr)*factor:,.0f} per {unit}')
