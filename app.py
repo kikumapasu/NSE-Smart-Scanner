@@ -2,11 +2,13 @@ import streamlit as st
 import yfinance as yf
 import pandas as pd
 import numpy as np
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from streamlit_autorefresh import st_autorefresh
 st.set_page_config(page_title='NSE Smart Scanner',layout='wide')
-st.title('NSE Smart Scanner V4.0 — INR edition')
+st.title('NSE Smart Scanner V4.1 — INR edition')
 st.caption('Free Yahoo Finance data • May be delayed or unavailable • Research only, not a validated trading strategy')
 capital=st.sidebar.number_input('Capital (₹)',min_value=1000,value=60000,step=1000)
 risk=st.sidebar.number_input('Risk per trade (₹)',min_value=10,value=150)
@@ -14,6 +16,31 @@ goal=st.sidebar.number_input('Daily aspirational goal (₹)',min_value=0,value=2
 auto=st.sidebar.checkbox('Refresh every 60 seconds',True)
 if auto: st_autorefresh(interval=60000,key='refresh')
 if st.sidebar.button('Refresh now'): st.cache_data.clear()
+
+def trading_chart(d, support, resistance, intraday=False, signal=None, unit='₹', factor=1.0):
+    d=d.dropna(subset=['Open','High','Low','Close']).sort_index().copy()
+    if d.empty: return
+    c=d.Close
+    e9=c.ewm(span=9,adjust=False).mean(); e21=c.ewm(span=21,adjust=False).mean()
+    vwap=None
+    if intraday:
+        vol=d.Volume; dates=d.index.date
+        vwap=(((d.High+d.Low+c)/3*vol).groupby(dates).cumsum()/vol.groupby(dates).cumsum().replace(0,np.nan))
+    d=d.tail(100); x=d.index.strftime('%d %b %H:%M' if intraday else '%d %b %Y')
+    fig=make_subplots(rows=2,cols=1,shared_xaxes=True,vertical_spacing=.04,row_heights=[.78,.22])
+    fig.add_trace(go.Candlestick(x=x,open=d.Open*factor,high=d.High*factor,low=d.Low*factor,close=d.Close*factor,increasing_line_color='#16a34a',decreasing_line_color='#ef4444',name='OHLC'),row=1,col=1)
+    for name,series,color in [('EMA 9',e9,'#38bdf8'),('EMA 21',e21,'#f59e0b'),('VWAP',vwap,'#a78bfa')]:
+        if series is not None: fig.add_trace(go.Scatter(x=x,y=series.reindex(d.index)*factor,name=name,line=dict(color=color,width=1.4)),row=1,col=1)
+    for name,level,color in [('Support',support,'#16a34a'),('Resistance',resistance,'#ef4444')]:
+        fig.add_trace(go.Scatter(x=[x[0],x[-1]],y=[level*factor]*2,name=name,line=dict(color=color,dash='dash')),row=1,col=1)
+    if signal in ('BUY WATCH','SELL WATCH'):
+        fig.add_trace(go.Scatter(x=[x[-1]],y=[d.Close.iloc[-1]*factor],mode='markers+text',text=[signal],textposition='top center',name=signal,marker=dict(size=13,symbol='triangle-up' if signal=='BUY WATCH' else 'triangle-down',color='#16a34a' if signal=='BUY WATCH' else '#ef4444')),row=1,col=1)
+    if 'Volume' in d: fig.add_trace(go.Bar(x=x,y=d.Volume,name='Volume',marker_color=np.where(d.Close>=d.Open,'#16a34a','#ef4444')),row=2,col=1)
+    fig.update_xaxes(type='category',nticks=6,showgrid=False,rangeslider_visible=False)
+    fig.update_yaxes(title_text=unit,side='right',rangemode='normal',row=1,col=1)
+    fig.update_yaxes(title_text='Volume',side='right',rangemode='tozero',row=2,col=1)
+    fig.update_layout(height=560,margin=dict(l=8,r=8,t=35,b=10),legend=dict(orientation='h',y=1.03,x=0),hovermode='x unified',dragmode='pan')
+    st.plotly_chart(fig,use_container_width=True,config={'scrollZoom':True,'displaylogo':False})
 
 @st.cache_data(ttl=60, show_spinner=False)
 def metal_data():
@@ -50,11 +77,16 @@ def metals_panel():
                     scenarios.append({'Trading sessions':horizon,'Reference ₹':round(latest*factor),'Lower ₹':round(max(0,latest-width)*factor),'Upper ₹':round((latest+width)*factor),'Downside %':round(-min(latest,width)/latest*100,2),'Upside %':round(width/latest*100,2)})
                 st.dataframe(pd.DataFrame(scenarios),hide_index=True)
                 forecast=pd.DataFrame({'Session':range(31),'Reference':[latest*factor]*31,'Lower':[max(0,latest-atr*np.sqrt(i))*factor for i in range(31)],'Upper':[(latest+atr*np.sqrt(i))*factor for i in range(31)]}).set_index('Session')
-                st.line_chart(forecast)
+                fig=go.Figure()
+                fig.add_scatter(x=forecast.index,y=forecast.Lower,name='Lower scenario',line=dict(color='#ef4444'))
+                fig.add_scatter(x=forecast.index,y=forecast.Upper,name='Upper scenario',fill='tonexty',fillcolor='rgba(100,116,139,0.15)',line=dict(color='#16a34a'))
+                fig.add_scatter(x=forecast.index,y=forecast.Reference,name='Reference',line=dict(dash='dash'))
+                fig.update_layout(height=350,xaxis_title='Trading sessions',yaxis_title=f'₹ per {unit}',margin=dict(l=8,r=8,t=25,b=10))
+                st.plotly_chart(fig,use_container_width=True)
                 st.caption('1, 7 and 30 trading-session scenarios use ATR × square root of horizon and fixed FX. No directional price prediction or calibrated probability; actual prices can fall outside these bands.')
 
                 st.write(f'20-session support: ₹{support*factor:,.0f} | resistance: ₹{resistance*factor:,.0f}')
-                st.line_chart((c.tail(60)*factor).rename(f'Indicative INR/{unit} at latest FX'))
+                trading_chart(d,support,resistance,unit=f'₹ per {unit}',factor=factor)
                 st.caption('Historical chart uses constant latest FX, not historical Indian retail prices.')
                 if (datetime.now(TZ).date()-d.index[-1].date()).days>4: st.warning('Data appears stale; do not rely on this outlook.')
             except Exception:
@@ -99,7 +131,7 @@ def etf_signals():
             elif bear: st.error('SELL WATCH — consider exit if already holding; no short trade')
             else: st.info('HOLD / WAIT — indicators do not confirm a breakout')
             st.write(f'Support ₹{support:.2f} | Resistance ₹{resistance:.2f} | Indicative next-session range ₹{max(0,price-atr):.2f}–₹{price+atr:.2f}')
-            st.line_chart(c.tail(60))
+            trading_chart(d,support,resistance,signal=('BUY WATCH' if bull else 'SELL WATCH' if bear else None) if not stale else None)
         except Exception: st.warning('NO TRADE — insufficient or unavailable data')
     st.caption('Unvalidated rule-based signals. Free data may be delayed. Range is close ± ATR, not a probability forecast.')
 
@@ -152,8 +184,7 @@ def individual_panel():
         a,b,c1=st.columns(3); a.metric('Last completed close',f'₹{price:,.2f}'); b.metric('Support',f'₹{support:,.2f}'); c1.metric('Resistance',f'₹{resistance:,.2f}')
         st.caption(f'Bar: {d.index[-1]} | RSI {rsi:.1f} | Volume ratio {rv:.2f}x | MACD {macd.iloc[-1]:.2f}')
         if interval=='5m': st.write(f'Session VWAP approximation: ₹{vwap:.2f}')
-        chart=pd.DataFrame({'Close':c,'EMA 9':e9,'EMA 21':e21,'Support':support,'Resistance':resistance}).tail(100)
-        st.line_chart(chart); st.bar_chart(d.Volume.tail(100))
+        trading_chart(d,support,resistance,intraday=interval=='5m',signal=('BUY WATCH' if bull else 'SELL WATCH' if bear else None) if fresh and np.isfinite(atr) and atr>0 and price>0 else None)
         st.caption('Horizontal levels are prior 20-bar extremes, not guaranteed reversal points. Volume ratio uses prior 20 bars.')
         if not fresh or not np.isfinite(atr) or atr<=0 or price<=0: st.warning('NO TRADE — stale data, closed window or invalid prices')
         elif bull:
