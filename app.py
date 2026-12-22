@@ -6,7 +6,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from streamlit_autorefresh import st_autorefresh
 st.set_page_config(page_title='NSE Smart Scanner',layout='wide')
-st.title('NSE Smart Scanner — INR edition')
+st.title('NSE Smart Scanner V4.0 — INR edition')
 st.caption('Free Yahoo Finance data • May be delayed or unavailable • Research only, not a validated trading strategy')
 capital=st.sidebar.number_input('Capital (₹)',min_value=1000,value=60000,step=1000)
 risk=st.sidebar.number_input('Risk per trade (₹)',min_value=10,value=150)
@@ -44,6 +44,15 @@ def metals_panel():
                 st.write(f'**Trend:** {bias} | RSI: {rsi:.1f}')
                 st.write(f'**Next-session volatility scenario:** ₹{max(0,latest-atr)*factor:,.0f} – ₹{(latest+atr)*factor:,.0f} per {unit}')
                 st.caption('Scenario = latest price ± prior 14-session average true range, holding FX fixed. Not a calibrated prediction or confidence interval.')
+                scenarios=[]
+                for horizon in [1,7,30]:
+                    width=atr*np.sqrt(horizon)
+                    scenarios.append({'Trading sessions':horizon,'Reference ₹':round(latest*factor),'Lower ₹':round(max(0,latest-width)*factor),'Upper ₹':round((latest+width)*factor),'Downside %':round(-min(latest,width)/latest*100,2),'Upside %':round(width/latest*100,2)})
+                st.dataframe(pd.DataFrame(scenarios),hide_index=True)
+                forecast=pd.DataFrame({'Session':range(31),'Reference':[latest*factor]*31,'Lower':[max(0,latest-atr*np.sqrt(i))*factor for i in range(31)],'Upper':[(latest+atr*np.sqrt(i))*factor for i in range(31)]}).set_index('Session')
+                st.line_chart(forecast)
+                st.caption('1, 7 and 30 trading-session scenarios use ATR × square root of horizon and fixed FX. No directional price prediction or calibrated probability; actual prices can fall outside these bands.')
+
                 st.write(f'20-session support: ₹{support*factor:,.0f} | resistance: ₹{resistance*factor:,.0f}')
                 st.line_chart((c.tail(60)*factor).rename(f'Indicative INR/{unit} at latest FX'))
                 st.caption('Historical chart uses constant latest FX, not historical Indian retail prices.')
@@ -94,7 +103,7 @@ def etf_signals():
         except Exception: st.warning('NO TRADE — insufficient or unavailable data')
     st.caption('Unvalidated rule-based signals. Free data may be delayed. Range is close ± ATR, not a probability forecast.')
 
-section=st.sidebar.radio('Dashboard section',['NSE stocks','Gold & Silver','Gold & Silver ETF signals'])
+section=st.sidebar.radio('Dashboard section',['NSE stocks','Individual stock analysis','Gold & Silver','Gold & Silver ETF signals'])
 if section=='Gold & Silver ETF signals':
     etf_signals()
     st.stop()
@@ -107,6 +116,60 @@ TZ=ZoneInfo('Asia/Kolkata')
 @st.cache_data(ttl=60,show_spinner=False)
 def fetch():
     return yf.download([s+'.NS' for s in SYMBOLS]+['^NSEI'],period='5d',interval='5m',group_by='ticker',auto_adjust=False,progress=False,threads=True,timeout=15)
+
+@st.cache_data(ttl=60, show_spinner=False)
+def individual_data(symbol, interval):
+    return yf.download(symbol, period='5d' if interval=='5m' else '1y', interval=interval, auto_adjust=False, progress=False, timeout=15)
+
+def individual_panel():
+    st.subheader('Individual stock analysis')
+    symbol=st.selectbox('Select NSE stock', sorted(SYMBOLS+['GOLDBEES','SILVERBEES']))
+    custom=st.text_input('Or enter NSE trading symbol (optional)').strip().upper()
+    symbol=custom.removesuffix('.NS') if custom else symbol
+    interval=st.radio('Timeframe', ['5m','1d'], horizontal=True)
+    try:
+        d=individual_data(symbol+'.NS',interval).copy()
+        if isinstance(d.columns,pd.MultiIndex): d.columns=d.columns.get_level_values(0)
+        d=d.dropna(subset=['Close','High','Low','Open','Volume']).sort_index()
+        now=datetime.now(TZ)
+        if interval=='5m':
+            if d.index.tz is None: d.index=d.index.tz_localize('UTC')
+            d.index=d.index.tz_convert(TZ)
+            d=d[d.index+pd.Timedelta(minutes=5)<=pd.Timestamp(now)]
+        else:
+            d=d[d.index.date<now.date()]
+        if len(d)<40: raise ValueError('Insufficient candles')
+        c=d.Close; price=float(c.iloc[-1]); e9=c.ewm(span=9,adjust=False).mean(); e21=c.ewm(span=21,adjust=False).mean()
+        delta=c.diff(); g=float(delta.clip(lower=0).ewm(alpha=1/14,adjust=False).mean().iloc[-1]); l=float((-delta.clip(upper=0)).ewm(alpha=1/14,adjust=False).mean().iloc[-1]); rsi=100-100/(1+g/l) if l>0 else (100 if g>0 else 50)
+        macd=c.ewm(span=12,adjust=False).mean()-c.ewm(span=26,adjust=False).mean(); sig=macd.ewm(span=9,adjust=False).mean()
+        support=float(d.Low.iloc[-21:-1].min()); resistance=float(d.High.iloc[-21:-1].max())
+        atr=float(pd.concat([d.High-d.Low,(d.High-c.shift()).abs(),(d.Low-c.shift()).abs()],axis=1).max(axis=1).tail(14).mean())
+        base=float(d.Volume.iloc[-21:-1].mean()); rv=float(d.Volume.iloc[-1])/base if base>0 else 0
+        fresh=(now-d.index[-1]).total_seconds()<=1200 and now.weekday()<5 and (9,35)<=(now.hour,now.minute)<(15,15) if interval=='5m' else (now.date()-d.index[-1].date()).days<=3
+        session=d[d.index.date==d.index[-1].date()]; vwap=float(((session.High+session.Low+session.Close)/3*session.Volume).sum()/session.Volume.sum()) if session.Volume.sum()>0 else np.nan
+        bull=price>e9.iloc[-1]>e21.iloc[-1] and 55<=rsi<=70 and macd.iloc[-1]>sig.iloc[-1] and price>resistance and rv>=1.5 and (interval=='1d' or price>vwap)
+        bear=price<e9.iloc[-1]<e21.iloc[-1] and 30<=rsi<=45 and macd.iloc[-1]<sig.iloc[-1] and price<support and rv>=1.5 and (interval=='1d' or price<vwap)
+        a,b,c1=st.columns(3); a.metric('Last completed close',f'₹{price:,.2f}'); b.metric('Support',f'₹{support:,.2f}'); c1.metric('Resistance',f'₹{resistance:,.2f}')
+        st.caption(f'Bar: {d.index[-1]} | RSI {rsi:.1f} | Volume ratio {rv:.2f}x | MACD {macd.iloc[-1]:.2f}')
+        if interval=='5m': st.write(f'Session VWAP approximation: ₹{vwap:.2f}')
+        chart=pd.DataFrame({'Close':c,'EMA 9':e9,'EMA 21':e21,'Support':support,'Resistance':resistance}).tail(100)
+        st.line_chart(chart); st.bar_chart(d.Volume.tail(100))
+        st.caption('Horizontal levels are prior 20-bar extremes, not guaranteed reversal points. Volume ratio uses prior 20 bars.')
+        if not fresh or not np.isfinite(atr) or atr<=0 or price<=0: st.warning('NO TRADE — stale data, closed window or invalid prices')
+        elif bull:
+            st.success('BUY WATCH — bullish breakout')
+            stop=max(0,price-atr); distance=price-stop; qty=max(0,min(int(capital/price),int(risk/distance))) if distance>0 else 0
+            st.write(f'Illustrative entry ₹{price:.2f} | Target ₹{price+2*distance:.2f} | Stop ₹{stop:.2f} | Quantity {qty}')
+            st.write(f'Gross target ₹{qty*2*distance:.2f} | Planned risk ₹{qty*distance:.2f}')
+        elif bear: st.error('SELL WATCH — consider exit of existing holding; no short selling')
+        else: st.info('HOLD / WAIT — no confirmed setup')
+        st.caption('Daily signals use prior completed sessions; intraday signals use completed five-minute bars. Verify quotes in Groww. Unvalidated rules, not financial advice.')
+    except Exception: st.warning('NO TRADE — data unavailable or insufficient for this symbol.')
+
+
+if section=='Individual stock analysis':
+    individual_panel()
+    st.stop()
 now=datetime.now(TZ)
 a,b,c=st.columns(3); a.metric('Capital',f'₹{capital:,}'); b.metric('Daily goal',f'₹{goal:,}'); c.metric('Daily loss limit','₹600')
 st.caption('Scan time: '+now.strftime('%d %b %Y %H:%M:%S IST'))
