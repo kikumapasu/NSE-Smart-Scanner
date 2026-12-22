@@ -243,8 +243,7 @@ def candles(ticker):
     d=data[ticker].dropna(subset=['Open','High','Low','Close','Volume']).copy()
     if d.index.tz is None: d.index=d.index.tz_localize('UTC')
     d.index=d.index.tz_convert(TZ)
-    return
-d[d.index+pd.Timedelta(minutes=5)<=pd.Timestamp(now)]
+    return d[d.index+pd.Timedelta(minutes=5)<=pd.Timestamp(now)]
 try:
     m=candles('^NSEI'); mt=m[m.index.date==now.date()]; market=bool(len(mt) and mt.Close.iloc[-1]>mt.Open.iloc[0] and (now-mt.index[-1]).total_seconds()<1200)
 except Exception: market=False
