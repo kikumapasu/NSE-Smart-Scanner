@@ -3,12 +3,13 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
+import streamlit.components.v1 as components
 from plotly.subplots import make_subplots
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from streamlit_autorefresh import st_autorefresh
 st.set_page_config(page_title='NSE Smart Scanner',layout='wide')
-st.title('NSE Smart Scanner V4.1 — INR edition')
+st.title('NSE Smart Scanner V4.2 — Mobile chart edition')
 st.caption('Free Yahoo Finance data • May be delayed or unavailable • Research only, not a validated trading strategy')
 capital=st.sidebar.number_input('Capital (₹)',min_value=1000,value=60000,step=1000)
 risk=st.sidebar.number_input('Risk per trade (₹)',min_value=10,value=150)
@@ -40,7 +41,39 @@ def trading_chart(d, support, resistance, intraday=False, signal=None, unit='₹
     fig.update_yaxes(title_text=unit,side='right',rangemode='normal',row=1,col=1)
     fig.update_yaxes(title_text='Volume',side='right',rangemode='tozero',row=2,col=1)
     fig.update_layout(height=560,margin=dict(l=8,r=8,t=35,b=10),legend=dict(orientation='h',y=1.03,x=0),hovermode='x unified',dragmode='pan')
-    st.plotly_chart(fig,use_container_width=True,config={'scrollZoom':True,'displaylogo':False})
+    # Render inside a responsive component so touch gestures and visible-range
+    # autoscaling can be handled directly by Plotly.js.
+    fig.update_layout(dragmode='pan', autosize=True)
+    fig.update_xaxes(fixedrange=False)
+    fig.update_yaxes(fixedrange=False)
+    chart_id = 'mobile-chart'
+    html = fig.to_html(full_html=False, include_plotlyjs=True, div_id=chart_id,
+        config={'scrollZoom':True,'displaylogo':False,'responsive':True,
+                'displayModeBar':True,'modeBarButtonsToAdd':['zoomIn2d','zoomOut2d','resetScale2d']})
+    script = """
+    <style>body{margin:0;overflow:hidden} #mobile-chart{touch-action:none;} </style>
+    <script>
+    const gd=document.getElementById('mobile-chart');
+    let busy=false, pinch=null;
+    function bounds(){const a=gd._fullLayout.xaxis;return a.range.map(Number);}
+    function fitY(){
+      if(busy || !gd._fullLayout)return;
+      const r=bounds(); if(!r.every(Number.isFinite))return;
+      const t=gd.data[0], lo=[], hi=[];
+      for(let i=0;i<t.low.length;i++){if(i>=Math.floor(r[0])&&i<=Math.ceil(r[1])){lo.push(Number(t.low[i]));hi.push(Number(t.high[i]));}}
+      if(!lo.length)return;
+      const a=Math.min(...lo), b=Math.max(...hi), pad=Math.max((b-a)*0.12,Math.abs(b)*0.001);
+      busy=true; Plotly.relayout(gd,{'yaxis.range':[a-pad,b+pad]}).finally(()=>busy=false);
+    }
+    gd.on('plotly_relayout', e=>{if(Object.keys(e).some(k=>k.startsWith('xaxis')))fitY();});
+    const dist=e=>Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);
+    gd.addEventListener('touchstart',e=>{if(e.touches.length===2){e.preventDefault();e.stopImmediatePropagation();pinch={d:dist(e),r:bounds()};}},{passive:false,capture:true});
+    gd.addEventListener('touchmove',e=>{if(e.touches.length===2&&pinch){e.preventDefault();e.stopImmediatePropagation();const m=(pinch.r[0]+pinch.r[1])/2;const w=Math.max(2,Math.min(gd.data[0].x.length*1.2,(pinch.r[1]-pinch.r[0])*pinch.d/Math.max(1,dist(e))));Plotly.relayout(gd,{'xaxis.range':[m-w/2,m+w/2],'xaxis2.range':[m-w/2,m+w/2]});}},{passive:false,capture:true});
+    gd.addEventListener('touchend',()=>{pinch=null;});
+    gd.addEventListener('touchcancel',()=>{pinch=null;});
+    </script>"""
+    st.caption('Pinch to zoom • Drag to pan • Use + / − or reset in chart toolbar. Pause auto-refresh while exploring the chart.')
+    components.html(html+script,height=575,scrolling=False)
 
 @st.cache_data(ttl=60, show_spinner=False)
 def metal_data():
@@ -210,7 +243,8 @@ def candles(ticker):
     d=data[ticker].dropna(subset=['Open','High','Low','Close','Volume']).copy()
     if d.index.tz is None: d.index=d.index.tz_localize('UTC')
     d.index=d.index.tz_convert(TZ)
-    return d[d.index+pd.Timedelta(minutes=5)<=pd.Timestamp(now)]
+    return
+d[d.index+pd.Timedelta(minutes=5)<=pd.Timestamp(now)]
 try:
     m=candles('^NSEI'); mt=m[m.index.date==now.date()]; market=bool(len(mt) and mt.Close.iloc[-1]>mt.Open.iloc[0] and (now-mt.index[-1]).total_seconds()<1200)
 except Exception: market=False
